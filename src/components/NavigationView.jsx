@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { generateRoute, HOSPITAL_INFO } from '../data/hospitalData';
+import { useMemo, useState } from 'react';
+import { generateRoute, HOSPITAL_INFO, HOSPITALS } from '../data/hospitalData';
 import BuildingMap from './BuildingMap';
 import {
   ArrowUp, ArrowLeft, ArrowRight, CheckCircle,
@@ -13,35 +13,50 @@ const DIRECTION_CONFIG = {
   arrived:  { icon: <CheckCircle size={46} color="#fff" />, label: 'You Have Arrived!', bg: 'linear-gradient(160deg,#06D6A0,#059173)' },
 };
 
-export default function NavigationView({ hospitalId = 'H1', currentLocation, destination, onScanAgain }) {
-  const [loading, setLoading]   = useState(true);
-  const [route, setRoute]       = useState(null);
-  const [stepIdx, setStepIdx]   = useState(0);
+export default function NavigationView({
+  hospitalId = 'H1',
+  currentLocation,
+  destination,
+  departments = [],
+  onScanAgain,
+}) {
+  const [stepState, setStepState] = useState({ key: '', index: 0 });
   const [expanded, setExpanded] = useState(false);
   const [viewMode, setViewMode] = useState('directions'); // 'directions' | 'map'
+  const routeKey = `${hospitalId}:${currentLocation?.id || ''}:${destination?.id || ''}`;
+  const route = useMemo(() => {
+    try {
+      return generateRoute(hospitalId, currentLocation, destination);
+    } catch (error) {
+      console.error('Could not generate navigation route:', error);
+      return null;
+    }
+  }, [hospitalId, currentLocation, destination]);
+  const stepIdx = stepState.key === routeKey ? stepState.index : 0;
+  const setStepIdx = next => {
+    const index = typeof next === 'function' ? next(stepIdx) : next;
+    setStepState({ key: routeKey, index });
+  };
+  const hospitalInfo = HOSPITALS[hospitalId]?.info || HOSPITAL_INFO;
 
-  useEffect(() => {
-    setLoading(true);
-    // Simulate API latency
-    const t = setTimeout(() => {
-      const result = generateRoute(hospitalId, currentLocation, destination);
-      setRoute(result);
-      setStepIdx(0);
-      setLoading(false);
-    }, 1400);
-    return () => clearTimeout(t);
-  }, [currentLocation, destination]);
-
-  if (loading) {
+  if (!route || route.steps.length === 0) {
     return (
-      <div className="spinner-wrap">
-        <div className="spinner" />
-        <p className="spinner-text">Calculating the best route to<br /><strong>{destination.name}</strong>…</p>
+      <div className="view bottom-safe">
+        <div className="empty-state route-unavailable">
+          <MapPin size={32} color="var(--color-primary)" />
+          <h2>Route not configured</h2>
+          <p>There is no connected map route from this checkpoint to {destination?.name || 'your destination'}.</p>
+          <p>Ask hospital staff for directions while this prototype map is being configured.</p>
+        </div>
+        <button className="btn btn-outline" onClick={onScanAgain} id="scan-again-btn">
+          <QrCode size={20} />
+          Scan Again / New Route
+        </button>
       </div>
     );
   }
 
-  const currentStep = route.steps[stepIdx];
+  const currentStep = route.steps[Math.min(stepIdx, route.steps.length - 1)];
   const dirCfg = DIRECTION_CONFIG[currentStep.direction] || DIRECTION_CONFIG.straight;
   const isLast = stepIdx === route.steps.length - 1;
   const isFirst = stepIdx === 0;
@@ -57,7 +72,7 @@ export default function NavigationView({ hospitalId = 'H1', currentLocation, des
         </div>
       </div>
 
-      {/* View Mode Switcher: Directions vs 3-Floor Building Map */}
+      {/* View Mode Switcher: Directions vs floor map */}
       <div style={{ display: 'flex', gap: 6, background: 'var(--color-surface-2)', padding: 4, borderRadius: 'var(--radius-md)' }}>
         <button
           onClick={() => setViewMode('directions')}
@@ -79,7 +94,7 @@ export default function NavigationView({ hospitalId = 'H1', currentLocation, des
             display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6
           }}
         >
-          <Map size={16} /> 3-Floor Map View
+          <Map size={16} /> Floor Map
         </button>
       </div>
 
@@ -88,6 +103,7 @@ export default function NavigationView({ hospitalId = 'H1', currentLocation, des
           hospitalId={hospitalId}
           currentLocation={currentLocation}
           destination={destination}
+          departments={departments}
         />
       ) : (
         <>
@@ -98,12 +114,14 @@ export default function NavigationView({ hospitalId = 'H1', currentLocation, des
           }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--color-primary)', fontWeight: 600 }}>
               <MapPin size={14} />
-              <span>{HOSPITAL_INFO.name}, {HOSPITAL_INFO.campus}</span>
+              <span>{hospitalInfo.name}, {hospitalInfo.campus}</span>
             </div>
             <div style={{ display: 'flex', gap: 10 }}>
-              <a href={HOSPITAL_INFO.mapsLink} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-primary)', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 3 }}>
-                Google Maps <ExternalLink size={11} />
-              </a>
+              {hospitalInfo.mapsLink && (
+                <a href={hospitalInfo.mapsLink} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-primary)', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 3 }}>
+                  Google Maps <ExternalLink size={11} />
+                </a>
+              )}
             </div>
           </div>
 
@@ -111,11 +129,11 @@ export default function NavigationView({ hospitalId = 'H1', currentLocation, des
       <div className="nav-meta">
         <div className="nav-meta-chip">
           <Ruler size={16} color="var(--color-primary)" />
-          <span>{route.totalDistance}</span>
+          <span>Approx. {route.totalDistance}</span>
         </div>
         <div className="nav-meta-chip">
           <Clock size={16} color="var(--color-primary)" />
-          <span>{route.estimatedTime}</span>
+          <span>Approx. {route.estimatedTime}</span>
         </div>
         <div className="nav-meta-chip" style={{ background: 'var(--color-surface-2)', border: '2px solid #b3d9f5', color: 'var(--color-primary)' }}>
           <span>Step {stepIdx + 1}/{route.steps.length}</span>

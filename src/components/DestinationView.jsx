@@ -63,7 +63,9 @@ export default function DestinationView({ hospitalId = 'H1', currentLocation, on
         <div>
           <p style={{ fontSize: '0.72rem', fontWeight: 600, color: 'var(--color-text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>Your Location</p>
           <p style={{ fontSize: '0.95rem', fontWeight: 700, color: 'var(--color-primary)' }}>{currentLocation.name}</p>
-          <p style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)', fontWeight: 500 }}>{currentLocation.floor} · Wing {currentLocation.wing}</p>
+          <p style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)', fontWeight: 500 }}>
+            {currentLocation.floor}{currentLocation.wing ? ` · ${currentLocation.wing}` : ''}
+          </p>
         </div>
       </div>
 
@@ -94,7 +96,7 @@ export default function DestinationView({ hospitalId = 'H1', currentLocation, on
             display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6
           }}
         >
-          <Map size={16} /> 3-Floor Visual Map
+          <Map size={16} /> Floor Map
         </button>
       </div>
 
@@ -102,6 +104,7 @@ export default function DestinationView({ hospitalId = 'H1', currentLocation, on
         <BuildingMap
           hospitalId={hospitalId}
           currentLocation={currentLocation}
+          departments={departments}
           onSelectRoom={dept => onDestinationSelected(dept)}
         />
       ) : (

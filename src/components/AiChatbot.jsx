@@ -1,15 +1,23 @@
 import { useState, useRef, useEffect } from 'react';
 import { Bot, X, Send, Navigation, Sparkles, User } from 'lucide-react';
 import { processAiQuery } from '../data/aiKnowledgeBase';
+import { HOSPITALS } from '../data/hospitalData';
 
-export default function AiChatbot({ onSelectDestination, currentLocation, doctors = [] }) {
+export default function AiChatbot({
+  onSelectDestination,
+  currentLocation,
+  hospitalId = 'H1',
+  doctors = [],
+}) {
   const [isOpen, setIsOpen]       = useState(false);
   const [inputText, setInputText] = useState('');
   const [isTyping, setIsTyping]   = useState(false);
 
-  const isApollo    = currentLocation?.id?.startsWith('H2-');
-  const hospitalName = isApollo ? 'Apollo Hospitals' : 'Manipal Hospital';
-  const exampleDoc   = isApollo ? 'Dr. Arjun Nair' : 'Dr. Rajesh Sharma';
+  const activeHospitalId = currentLocation?.hospitalId ||
+    (currentLocation?.id?.startsWith('H2-') ? 'H2' : hospitalId);
+  const hospitalName = HOSPITALS[activeHospitalId]?.info?.name || 'Hospital';
+  const exampleDoc   = activeHospitalId === 'H2' ? 'Dr. Arjun Nair' : 'Dr. Rajesh Sharma';
+  const nextMessageId = useRef(2);
 
   const [messages, setMessages]   = useState([
     {
@@ -30,11 +38,12 @@ export default function AiChatbot({ onSelectDestination, currentLocation, doctor
   }, [messages, isOpen, isTyping]);
 
   function handleSend(textToSend) {
+    if (isTyping) return;
     const text = (textToSend || inputText).trim();
     if (!text) return;
 
     const userMsg = {
-      id: Date.now(),
+      id: nextMessageId.current++,
       sender: 'user',
       text,
       time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
@@ -45,9 +54,12 @@ export default function AiChatbot({ onSelectDestination, currentLocation, doctor
     setIsTyping(true);
 
     setTimeout(() => {
-      const response = processAiQuery(text, doctors, currentLocation);
+      const response = processAiQuery(text, doctors, {
+        ...currentLocation,
+        hospitalId: activeHospitalId,
+      });
       const botMsg = {
-        id: Date.now() + 1,
+        id: nextMessageId.current++,
         sender: 'bot',
         text: response.text,
         targetDepartment: response.targetDepartment,
@@ -106,8 +118,20 @@ export default function AiChatbot({ onSelectDestination, currentLocation, doctor
 
       {/* Slide-Up Chat Sheet / Modal */}
       {isOpen && (
-        <div className="ai-chat-backdrop" onClick={() => setIsOpen(false)}>
-          <div className="ai-chat-modal" onClick={e => e.stopPropagation()}>
+        <div
+          className="ai-chat-backdrop"
+          onClick={() => setIsOpen(false)}
+          onKeyDown={e => {
+            if (e.key === 'Escape') setIsOpen(false);
+          }}
+        >
+          <div
+            className="ai-chat-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ai-chat-title"
+            onClick={e => e.stopPropagation()}
+          >
             
             {/* Header */}
             <div className="ai-chat-header">
@@ -116,7 +140,7 @@ export default function AiChatbot({ onSelectDestination, currentLocation, doctor
                   <Bot size={22} color="#fff" />
                 </div>
                 <div>
-                  <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 800, color: '#fff' }}>Navi AI Assistant</h3>
+                  <h3 id="ai-chat-title" style={{ margin: 0, fontSize: '1rem', fontWeight: 800, color: '#fff' }}>Navi AI Assistant</h3>
                   <p style={{ margin: 0, fontSize: '0.72rem', color: 'rgba(255,255,255,0.85)' }}>
                     {currentLocation ? `📍 Current: ${currentLocation.name}` : 'Smart Hospital Navigator'}
                   </p>
@@ -133,6 +157,9 @@ export default function AiChatbot({ onSelectDestination, currentLocation, doctor
 
             {/* Messages Body */}
             <div className="ai-chat-body">
+              <p className="ai-medical-notice" role="note">
+                Wayfinding help only—not a diagnosis. For severe or urgent symptoms, go to Emergency or contact local emergency services.
+              </p>
               {messages.map(msg => (
                 <div key={msg.id} className={`ai-msg-row ${msg.sender}`}>
                   {msg.sender === 'bot' && (
@@ -164,6 +191,7 @@ export default function AiChatbot({ onSelectDestination, currentLocation, doctor
                           <button
                             key={sIdx}
                             className="ai-sug-chip"
+                            disabled={isTyping}
                             onClick={() => handleSend(sug)}
                           >
                             {sug}
@@ -213,11 +241,12 @@ export default function AiChatbot({ onSelectDestination, currentLocation, doctor
                 placeholder="Ask Navi AI (e.g. 'Where is Pharmacy?', symptoms...)"
                 value={inputText}
                 onChange={e => setInputText(e.target.value)}
+                disabled={isTyping}
               />
               <button
                 type="submit"
                 className="ai-send-btn"
-                disabled={!inputText.trim()}
+                disabled={isTyping || !inputText.trim()}
                 aria-label="Send Message"
               >
                 <Send size={18} color="#fff" />

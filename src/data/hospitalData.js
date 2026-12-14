@@ -213,80 +213,23 @@ export const ADMIN_ROLES = {
   'H2':    { pin: '9012', role: 'hospital',  label: 'Hospital Admin (Apollo)',  color: '#059173', hospitalId: 'H2' },
 };
 
+export function generateHospitalId(existingIds = Object.keys(HOSPITALS)) {
+  const existing = new Set(existingIds);
+  let id;
+  do {
+    const token = globalThis.crypto?.randomUUID?.() ||
+      `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    id = `H-${token}`;
+  } while (existing.has(id));
+  return id;
+}
+
 export function generateRoute(hospitalId = 'H1', fromLocation, toDept) {
-  // ── 1. Try graph-based Dijkstra route (from Admin-built map) ────────────
-  try {
-    const { generateRouteFromGraph } = _getGraphStore();
-    if (generateRouteFromGraph) {
-      const graphRoute = generateRouteFromGraph(hospitalId, fromLocation, toDept);
-      if (graphRoute) return graphRoute;
-    }
-  } catch (_) { /* fallthrough to hardcoded */ }
-
-  // ── 2. Pre-configured specific routes for popular checkpoints ────────────
-  const routes = {
-    "LOC-A1": {
-      "DEPT-001": {
-        steps: [
-          { instruction: "Enter through Manipal Main Portico Gate A", direction: "straight", distance: "10m" },
-          { instruction: "Walk past Central Atrium Help Desk", direction: "straight", distance: "20m" },
-          { instruction: "Turn left into Block B Emergency Corridor", direction: "left", distance: "15m" },
-          { instruction: "Follow the red line on the floor to Emergency & Trauma", direction: "arrived", distance: "0m" },
-        ],
-        totalDistance: "45m",
-        estimatedTime: "2 min",
-      },
-      "DEPT-007": {
-        steps: [
-          { instruction: "Enter through Manipal Main Portico Gate A", direction: "straight", distance: "10m" },
-          { instruction: "Walk straight past the Central Atrium", direction: "straight", distance: "25m" },
-          { instruction: "Manipal 24/7 Main Pharmacy is on your left", direction: "arrived", distance: "0m" },
-        ],
-        totalDistance: "35m",
-        estimatedTime: "1 min",
-      },
-      "DEPT-013": {
-        steps: [
-          { instruction: "Enter through Manipal Main Portico Gate A", direction: "straight", distance: "10m" },
-          { instruction: "Take Elevator Bank E to 3rd Floor", direction: "straight", distance: "0m" },
-          { instruction: "Exit elevator and turn right into Wing E", direction: "right", distance: "15m" },
-          { instruction: "Oncology & Cancer Care Suite is on your left", direction: "arrived", distance: "20m" },
-        ],
-        totalDistance: "45m",
-        estimatedTime: "3 min",
-      },
-    },
-    "LOC-A2": {
-      "DEPT-002": {
-        steps: [
-          { instruction: "From Central Atrium, head to Elevator C Lobby", direction: "straight", distance: "15m" },
-          { instruction: "Take Elevator C to 1st Floor", direction: "straight", distance: "0m" },
-          { instruction: "Exit elevator and turn right into Wing C", direction: "right", distance: "10m" },
-          { instruction: "OPD Consultation Counter is straight ahead", direction: "arrived", distance: "15m" },
-        ],
-        totalDistance: "40m",
-        estimatedTime: "2 min",
-      },
-    },
-  };
-
-  const locRoutes = routes[fromLocation?.id];
-  if (locRoutes && locRoutes[toDept?.id]) return locRoutes[toDept.id];
-
-  // ── 3. Dynamic fallback for unmapped routes ──────────────────────────────
-  const floorDiff = toDept.floor !== fromLocation?.floor;
-  return {
-    steps: [
-      { instruction: `Start from ${fromLocation?.name || "your current location"} (${fromLocation?.floor || "Ground Floor"})`, direction: "straight", distance: "0m" },
-      { instruction: "Follow hallway signage towards the central corridor", direction: "straight", distance: "20m" },
-      ...(floorDiff ? [{ instruction: `Take Elevator Bank B/C/E to the ${toDept.floor}`, direction: "straight", distance: "0m" }] : []),
-      { instruction: `Turn into ${toDept.wing} corridor`, direction: "right", distance: "25m" },
-      { instruction: `Follow signs for ${toDept.name}`, direction: "straight", distance: "15m" },
-      { instruction: `You have arrived at ${toDept.name}`, direction: "arrived", distance: "0m" },
-    ],
-    totalDistance: floorDiff ? "~120m" : "~60m",
-    estimatedTime: floorDiff ? "4-5 min" : "2-3 min",
-  };
+  if (!fromLocation || !toDept) return null;
+  const { generateRouteFromGraph } = _getGraphStore();
+  return generateRouteFromGraph
+    ? generateRouteFromGraph(hospitalId, fromLocation, toDept)
+    : null;
 }
 
 // Lazy singleton loader for mapGraphStore (avoids circular deps in ESM)
@@ -313,7 +256,14 @@ export function injectGraphStore(store) {
               Object.values(floor.nodes).forEach(n => {
                 if (n.type === 'checkpoint' || n.type === 'entrance' || n.type === 'elevator' || n.type === 'stairs' || n.qrCode) {
                   const locId = n.qrCode || n.id;
-                  dynamicLocs[locId] = { id: locId, name: n.name, floor: floor.label || 'Custom', wing: '' };
+                  dynamicLocs[locId] = {
+                    id: locId,
+                    nodeId: n.id,
+                    hospitalId: hid,
+                    name: n.name,
+                    floor: floor.label || 'Custom',
+                    wing: '',
+                  };
                 }
               });
             }
@@ -353,6 +303,26 @@ HOSPITALS.H1.locations   = HOSPITAL_LOCATIONS;
 HOSPITALS.H1.departments = DEPARTMENTS;
 HOSPITALS.H1.doctors     = INITIAL_DOCTORS;
 
+function mergeBuiltinDepartments(savedDepartments = {}) {
+  ['H1', 'H2'].forEach(hid => {
+    const saved = savedDepartments[hid];
+    if (!Array.isArray(saved)) return;
+    const existing = HOSPITALS[hid].departments;
+    const existingIds = new Set(existing.map(dept => dept.id));
+    HOSPITALS[hid].departments = [
+      ...existing,
+      ...saved.filter(dept => !existingIds.has(dept.id)),
+    ];
+  });
+}
+
+try {
+  const savedDepartments = localStorage.getItem('arogyanav_builtin_departments');
+  if (savedDepartments) mergeBuiltinDepartments(JSON.parse(savedDepartments));
+} catch (e) {
+  console.warn('Could not load additional departments', e);
+}
+
 // Load custom hospitals from localStorage
 try {
   const customData = localStorage.getItem('arogyanav_custom_hospitals');
@@ -385,4 +355,18 @@ export function saveCustomHospitals() {
     }
   });
   localStorage.setItem('arogyanav_custom_hospitals', JSON.stringify({ hospitals: customHospitals, roles: customRoles }));
+}
+
+export function saveBuiltinDepartments() {
+  const builtinDepartments = {
+    H1: HOSPITALS.H1.departments.filter(dept => !DEPARTMENTS.some(base => base.id === dept.id)),
+    H2: HOSPITALS.H2.departments.filter(dept => !H2_DEPARTMENTS.some(base => base.id === dept.id)),
+  };
+  localStorage.setItem('arogyanav_builtin_departments', JSON.stringify(builtinDepartments));
+  return builtinDepartments;
+}
+
+export function restoreBuiltinDepartments(departments) {
+  mergeBuiltinDepartments(departments);
+  localStorage.setItem('arogyanav_builtin_departments', JSON.stringify(departments));
 }

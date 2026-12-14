@@ -1,8 +1,11 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { Stage, Layer, Circle, Line, Text, Group, Image as KonvaImage, Rect } from 'react-konva';
-import { loadGraph, saveGraph, resetGraph, FLOOR_KEYS, FLOOR_LABELS, NODE_TYPES } from '../data/mapGraphStore';
+import {
+  loadGraph, saveGraph, resetGraph, FLOOR_KEYS, NODE_TYPES, getDepartmentNodeId,
+} from '../data/mapGraphStore';
 import { pushMapToCloud } from '../data/firebaseSync';
+import { getEffectiveDepartments } from '../data/hospitalData';
 import {
   Plus, Trash2, Link, MousePointer, Save, RotateCcw,
   Upload, X, Check, MapPin, ChevronLeft, Info,
@@ -45,14 +48,15 @@ function Grid() {
 // Renders as a fullscreen fixed overlay so the canvas always has maximum space.
 export default function MapEditorView({ hospitalId = 'H1', onClose }) {
   const [graph, setGraph]               = useState(() => loadGraph(hospitalId));
+  const departments = getEffectiveDepartments(hospitalId);
   const [activeFloor, setActiveFloor]   = useState('GF');
   const [tool, setTool]                 = useState('select');
   const [addNodeType, setAddNodeType]   = useState('checkpoint');
   const [selectedNode, setSelectedNode] = useState(null);
   const [selectedEdge, setSelectedEdge] = useState(null);
   const [connectingFrom, setConnectFrom]= useState(null);
-  const [bgImage, setBgImage]           = useState(null);
-  const [savedMsg, setSavedMsg]         = useState(false);
+  const [loadedBackground, setLoadedBackground] = useState(null);
+  const [savedMsg, setSavedMsg]         = useState('');
   const [distPopup, setDistPopup]       = useState(null);
   const [nodeForm, setNodeForm]         = useState(null);
   const [edgeForm, setEdgeForm]         = useState(null);
@@ -62,39 +66,17 @@ export default function MapEditorView({ hospitalId = 'H1', onClose }) {
   const floorData = graph.floors[activeFloor] || { nodes: {}, edges: [] };
   const nodes     = floorData.nodes  || {};
   const edges     = floorData.edges  || [];
+  const imageUrl = graph.floors[activeFloor]?.imageDataUrl;
+  const bgImage = loadedBackground?.url === imageUrl ? loadedBackground.image : null;
 
   // Load bg image when floor or image changes
   useEffect(() => {
-    const url = graph.floors[activeFloor]?.imageDataUrl;
-    if (url) {
-      const img = new window.Image();
-      img.src = url;
-      img.onload = () => setBgImage(img);
-    } else {
-      setBgImage(null);
-    }
-  }, [activeFloor, graph.floors[activeFloor]?.imageDataUrl]);
-
-  // Sync node form
-  useEffect(() => {
-    if (selectedNode && nodes[selectedNode]) {
-      setNodeForm({ ...nodes[selectedNode] });
-      setSelectedEdge(null);
-      setEdgeForm(null);
-    } else if (!selectedNode) {
-      setNodeForm(null);
-    }
-  }, [selectedNode]);
-
-  // Sync edge form
-  useEffect(() => {
-    if (selectedEdge) {
-      const e = edges.find(e => e.id === selectedEdge);
-      if (e) { setEdgeForm({ ...e }); setSelectedNode(null); setNodeForm(null); }
-    } else if (!selectedEdge) {
-      setEdgeForm(null);
-    }
-  }, [selectedEdge]);
+    if (!imageUrl) return undefined;
+    const img = new window.Image();
+    img.onload = () => setLoadedBackground({ url: imageUrl, image: img });
+    img.src = imageUrl;
+    return () => { img.onload = null; };
+  }, [imageUrl]);
 
   // ── Graph mutation helper ─────────────────────────────────────────────────
   const mutate = useCallback((fn) => {
@@ -110,6 +92,23 @@ export default function MapEditorView({ hospitalId = 'H1', onClose }) {
     setNodeForm(null); setEdgeForm(null);
   }
 
+  function selectNode(id) {
+    const node = nodes[id];
+    setSelectedNode(id);
+    setNodeForm(node ? { ...node } : null);
+    setSelectedEdge(null);
+    setEdgeForm(null);
+  }
+
+  function selectEdge(id) {
+    const edge = edges.find(item => item.id === id);
+    if (!edge) return;
+    setSelectedEdge(id);
+    setEdgeForm({ ...edge });
+    setSelectedNode(null);
+    setNodeForm(null);
+  }
+
   // ── Canvas click (background) ─────────────────────────────────────────────
   function onStageClick(e) {
     if (e.target !== stageRef.current && e.target.name() !== 'bg') return;
@@ -118,10 +117,21 @@ export default function MapEditorView({ hospitalId = 'H1', onClose }) {
     if (tool === 'add') {
       const id  = 'NODE-' + Date.now();
       const cfg = NODE_TYPES[addNodeType];
+      const node = {
+        id,
+        name: 'New ' + cfg.label,
+        type: addNodeType,
+        x: Math.round(pos.x),
+        y: Math.round(pos.y),
+        qrCode: '',
+      };
       mutate(g => {
-        g.floors[activeFloor].nodes[id] = { id, name: 'New ' + cfg.label, type: addNodeType, x: Math.round(pos.x), y: Math.round(pos.y), qrCode: '' };
+        g.floors[activeFloor].nodes[id] = node;
       });
       setSelectedNode(id);
+      setNodeForm({ ...node });
+      setSelectedEdge(null);
+      setEdgeForm(null);
       setTool('select');
     } else {
       clearSel();
@@ -133,7 +143,7 @@ export default function MapEditorView({ hospitalId = 'H1', onClose }) {
   function onNodeClick(id, e) {
     if (e && e.evt) e.evt.stopPropagation();
     e.cancelBubble = true;
-    if (tool === 'select') { setSelectedNode(id); }
+    if (tool === 'select') { selectNode(id); }
     else if (tool === 'delete') {
       mutate(g => {
         delete g.floors[activeFloor].nodes[id];
@@ -162,7 +172,7 @@ export default function MapEditorView({ hospitalId = 'H1', onClose }) {
   function onEdgeClick(id, e) {
     if (e && e.evt) e.evt.stopPropagation();
     e.cancelBubble = true;
-    if (tool === 'select') { setSelectedEdge(id); }
+    if (tool === 'select') { selectEdge(id); }
     else if (tool === 'delete') {
       mutate(g => { g.floors[activeFloor].edges = (g.floors[activeFloor].edges || []).filter(ed => ed.id !== id); });
       clearSel();
@@ -207,18 +217,29 @@ export default function MapEditorView({ hospitalId = 'H1', onClose }) {
   }
 
   // ── Save ──────────────────────────────────────────────────────────────────
-  function handleSave() {
-    saveGraph(hospitalId, graph);
-    pushMapToCloud(hospitalId, graph);
-    setSavedMsg(true);
-    setTimeout(() => setSavedMsg(false), 2000);
+  async function handleSave() {
+    if (!saveGraph(hospitalId, graph)) {
+      setSavedMsg('Could not save this map on this device.');
+      return;
+    }
+    const cloudSaved = await pushMapToCloud(hospitalId, graph);
+    setSavedMsg(cloudSaved
+      ? 'Saved on this device and synced to cloud.'
+      : 'Saved on this device; cloud sync is unavailable.');
+    setTimeout(() => setSavedMsg(''), 3500);
   }
 
   // ── Reset ─────────────────────────────────────────────────────────────────
-  function handleReset() {
+  async function handleReset() {
     if (!window.confirm('Reset all floors to default? This cannot be undone.')) return;
-    setGraph(resetGraph());
-    clearSel(); setBgImage(null);
+    const graph = resetGraph(hospitalId);
+    setGraph(graph);
+    const cloudSaved = await pushMapToCloud(hospitalId, graph);
+    setSavedMsg(cloudSaved
+      ? 'Map reset and synced to cloud.'
+      : 'Map reset on this device; cloud sync is unavailable.');
+    setTimeout(() => setSavedMsg(''), 3500);
+    clearSel();
   }
 
   // ── Image upload ──────────────────────────────────────────────────────────
@@ -245,7 +266,7 @@ export default function MapEditorView({ hospitalId = 'H1', onClose }) {
 
   return createPortal(
     // ── Full-screen fixed overlay (rendered on document.body via portal) ──────
-    <div style={{
+    <div className="map-editor-overlay" style={{
       position: 'fixed', inset: 0, zIndex: 999999,
       background: '#f1f5f9',
       display: 'flex', flexDirection: 'column',
@@ -253,10 +274,10 @@ export default function MapEditorView({ hospitalId = 'H1', onClose }) {
     }}>
 
       {/* ═══ TOP BAR ════════════════════════════════════════════════════════ */}
-      <div style={{
+      <div className="map-editor-topbar" style={{
         background: '#0f172a', color: '#fff',
         display: 'flex', alignItems: 'center', gap: 12,
-        padding: '0 16px', height: 52, flexShrink: 0, flexWrap: 'wrap',
+        padding: '8px 16px', minHeight: 52, flexShrink: 0, flexWrap: 'wrap',
       }}>
         {/* Back button */}
         {onClose && (
@@ -272,7 +293,7 @@ export default function MapEditorView({ hospitalId = 'H1', onClose }) {
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <MapPin size={18} color="#00B4D8" />
           <span style={{ fontWeight: 800, fontSize: '0.95rem' }}>Hospital Map Editor</span>
-          <span style={{ fontSize: '0.7rem', color: '#94a3b8', fontWeight: 500 }}>Super Admin</span>
+          <span style={{ fontSize: '0.7rem', color: '#94a3b8', fontWeight: 500 }}>Prototype · distances illustrative</span>
         </div>
 
         {/* Floor tabs */}
@@ -306,8 +327,12 @@ export default function MapEditorView({ hospitalId = 'H1', onClose }) {
         )}
 
         {savedMsg && (
-          <span style={{ background: '#06D6A0', color: '#0f172a', fontSize: '0.72rem', fontWeight: 700, padding: '4px 10px', borderRadius: 99 }}>
-            Saved!
+          <span style={{
+            background: savedMsg.startsWith('Could not') ? '#fee2e2' : '#dcfce7',
+            color: savedMsg.startsWith('Could not') ? '#b91c1c' : '#166534',
+            fontSize: '0.72rem', fontWeight: 700, padding: '4px 10px', borderRadius: 99,
+          }}>
+            {savedMsg}
           </span>
         )}
 
@@ -327,11 +352,11 @@ export default function MapEditorView({ hospitalId = 'H1', onClose }) {
       </div>
 
       {/* ═══ MAIN AREA ══════════════════════════════════════════════════════ */}
-      <div style={{ flex: 1, display: 'flex', minHeight: 0, overflow: 'hidden' }}>
+      <div className="map-editor-main">
 
         {/* ── LEFT SIDEBAR (tools) ──────────────────────────────────────── */}
-        <div style={{
-          width: 160, flexShrink: 0, background: '#fff',
+        <div className="map-editor-sidebar" style={{
+          background: '#fff',
           borderRight: '1px solid #e2e8f0',
           display: 'flex', flexDirection: 'column', padding: '12px 8px', gap: 6, overflowY: 'auto',
         }}>
@@ -380,7 +405,7 @@ export default function MapEditorView({ hospitalId = 'H1', onClose }) {
             <Upload size={13} /> Upload Image
           </button>
           {floorData.imageDataUrl && (
-            <button onClick={() => mutate(g => { delete g.floors[activeFloor].imageDataUrl; setBgImage(null); })} style={{
+            <button onClick={() => mutate(g => { delete g.floors[activeFloor].imageDataUrl; })} style={{
               display: 'flex', alignItems: 'center', gap: 6, padding: '5px 10px',
               border: '1px solid #fca5a5', borderRadius: 8, cursor: 'pointer', fontSize: '0.74rem', color: '#dc2626', background: '#fff1f2', width: '100%',
             }}>
@@ -396,8 +421,8 @@ export default function MapEditorView({ hospitalId = 'H1', onClose }) {
         </div>
 
         {/* ── CANVAS ───────────────────────────────────────────────────── */}
-        <div style={{ flex: 1, overflow: 'auto', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#e8edf2', padding: 20 }}>
-          <div style={{
+        <div className="map-editor-canvas-container">
+          <div className="map-editor-stage" style={{
             borderRadius: 12, overflow: 'hidden',
             boxShadow: '0 8px 40px rgba(0,0,0,0.18)',
             cursor: tool === 'add' ? 'crosshair' : tool === 'delete' ? 'no-drop' : 'default',
@@ -471,8 +496,8 @@ export default function MapEditorView({ hospitalId = 'H1', onClose }) {
 
         {/* ── RIGHT PANEL (properties) ──────────────────────────────────── */}
         {(nodeForm || edgeForm) && (
-          <div style={{
-            width: 230, flexShrink: 0, background: '#fff',
+          <div className="map-editor-properties" style={{
+            background: '#fff',
             borderLeft: '1px solid #e2e8f0', padding: 14,
             display: 'flex', flexDirection: 'column', gap: 10, overflowY: 'auto',
           }}>
@@ -498,6 +523,32 @@ export default function MapEditorView({ hospitalId = 'H1', onClose }) {
                     {Object.entries(NODE_TYPES).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
                   </select>
                 </div>
+
+                {nodeForm.type === 'department' && (
+                  <div style={fgrp}>
+                    <label style={lbl}>Linked department</label>
+                    <select
+                      style={inp}
+                      value={nodeForm.departmentId || departments.find(dept =>
+                        getDepartmentNodeId(hospitalId, dept, graph) === nodeForm.id
+                      )?.id || ''}
+                      onChange={e => setNodeForm(prev => {
+                        const next = { ...prev };
+                        if (e.target.value) next.departmentId = e.target.value;
+                        else delete next.departmentId;
+                        return next;
+                      })}
+                    >
+                      <option value="">No department linked</option>
+                      {departments.map(dept => (
+                        <option key={dept.id} value={dept.id}>{dept.name}</option>
+                      ))}
+                    </select>
+                    <span style={{ fontSize: '0.68rem', color: '#64748b', lineHeight: 1.4 }}>
+                      Apply this node, connect it to a route, then save the map.
+                    </span>
+                  </div>
+                )}
 
                 <div style={fgrp}>
                   <label style={lbl}>QR Code ID (optional)</label>
@@ -542,7 +593,7 @@ export default function MapEditorView({ hospitalId = 'H1', onClose }) {
                 </div>
 
                 <div style={fgrp}>
-                  <label style={lbl}>Distance (metres)</label>
+                  <label style={lbl}>Illustrative distance (metres)</label>
                   <input style={inp} type="number" min="1" value={edgeForm.distance}
                     onChange={e => setEdgeForm(p => ({ ...p, distance: parseInt(e.target.value) || 1 }))} />
                 </div>
@@ -578,12 +629,12 @@ export default function MapEditorView({ hospitalId = 'H1', onClose }) {
             </div>
 
             <div style={fgrp}>
-              <label style={lbl}>Walking Distance (metres)</label>
+              <label style={lbl}>Illustrative distance (metres)</label>
               <input autoFocus style={{ ...inp, fontSize: '1.1rem', textAlign: 'center', fontWeight: 700 }}
                 type="number" min="1" value={distPopup.dist}
                 onChange={e => setDistPopup(p => ({ ...p, dist: parseInt(e.target.value) || 1 }))}
                 onKeyDown={e => { if (e.key === 'Enter') createEdge(); if (e.key === 'Escape') setDistPopup(null); }} />
-              <span style={{ fontSize: '0.7rem', color: '#94a3b8' }}>This is the real-world walking distance Dijkstra will use.</span>
+              <span style={{ fontSize: '0.7rem', color: '#94a3b8' }}>Prototype value used for route ranking; verify with on-site measurements.</span>
             </div>
 
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.82rem', fontWeight: 600, color: '#334155', cursor: 'pointer' }}>

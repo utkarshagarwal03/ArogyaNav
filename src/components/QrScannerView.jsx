@@ -1,4 +1,4 @@
-import { useRef, useEffect, useState } from 'react';
+import { useRef, useEffect, useState, useCallback } from 'react';
 import { HOSPITALS } from '../data/hospitalData';
 import { Camera, CheckCircle, AlertCircle, Info, QrCode } from 'lucide-react';
 
@@ -20,80 +20,12 @@ export default function QrScannerView({ onLocationScanned }) {
   const scannedRef  = useRef(false);
   // Hold the Html5Qrcode instance for cleanup
   const scannerRef  = useRef(null);
-  // Prevent StrictMode double-init
-  const initDoneRef = useRef(false);
-
-  useEffect(() => {
-    let mounted = true;
-
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setCameraError('Camera access requires HTTPS or localhost on mobile. Use Demo mode below.');
-      return;
-    }
-
-    import('html5-qrcode').then(({ Html5Qrcode }) => {
-      if (!mounted) return;
-      try {
-        const scannerElement = document.getElementById('arogyanav-qr-reader');
-        if (!scannerElement) return;
-
-        const scanner = new Html5Qrcode('arogyanav-qr-reader');
-        scannerRef.current = scanner;
-
-        const qrboxFunction = (viewfinderWidth, viewfinderHeight) => {
-          const minEdge = Math.min(viewfinderWidth, viewfinderHeight);
-          const boxSize = Math.max(150, Math.floor(minEdge * 0.7));
-          return { width: boxSize, height: boxSize };
-        };
-
-        scanner.start(
-          { facingMode: 'environment' },
-          { fps: 10, qrbox: qrboxFunction },
-          (decodedText) => {
-            if (!scannedRef.current) handleScan(decodedText);
-          },
-          () => {} // per-frame miss — ignore
-        ).then(() => {
-          if (mounted) setScanning(true);
-        }).catch((err) => {
-          console.warn('Camera unavailable:', err?.message || err);
-          if (mounted) {
-            setCameraError('Camera access denied or unavailable. Use Demo mode or Google Lens testing below.');
-          }
-        });
-      } catch (err) {
-        console.warn('Scanner init error:', err?.message || err);
-        if (mounted) {
-          setCameraError('Could not initialise the scanner. Use Demo mode below.');
-        }
-      }
-    }).catch((err) => {
-      console.warn('Module load error:', err);
-      if (mounted) {
-        setCameraError('Scanner module failed to load. Use Demo mode below.');
-      }
-    });
-
-    return () => {
-      mounted = false;
-      if (scannerRef.current) {
-        try {
-          if (scannerRef.current.isScanning) {
-            scannerRef.current.stop().catch(() => {}).finally(() => {
-              scannerRef.current = null;
-            });
-          } else {
-            scannerRef.current = null;
-          }
-        } catch (e) {
-          scannerRef.current = null;
-        }
-      }
-    };
-  }, []); // runs once on mount
+  const scanTimeoutRef = useRef(null);
+  const cameraSupported = !!navigator.mediaDevices?.getUserMedia;
+  const fallbackMessage = 'Camera access requires HTTPS or localhost on mobile. Use Demo mode below.';
 
   // ─── Core scan handler ────────────────────────────────────────────────
-  function handleScan(rawText) {
+  const handleScan = useCallback((rawText) => {
     scannedRef.current = true;
 
     let locId = rawText.trim();
@@ -113,24 +45,97 @@ export default function QrScannerView({ onLocationScanned }) {
     if (location) {
       setFeedback({ type: 'success', message: `📍 Detected: ${location.name}` });
       // Wait briefly so user can see the success state, then navigate
-      setTimeout(() => {
-        onLocationScanned(location); // <-- no mountedRef guard — always call it
+      scanTimeoutRef.current = setTimeout(() => {
+        onLocationScanned(location);
       }, 800);
     } else {
       setFeedback({ type: 'error', message: 'Invalid QR code. Please scan a valid ArogyaNav tag.' });
-      setTimeout(() => {
+      scanTimeoutRef.current = setTimeout(() => {
         scannedRef.current = false;
         setFeedback(null);
       }, 2500);
     }
-  }
+  }, [onLocationScanned]);
+
+  useEffect(() => {
+    let mounted = true;
+    let scanner = null;
+    let stopPromise = null;
+
+    function stopScanner() {
+      if (!scanner || stopPromise || !scanner.isScanning) return stopPromise;
+      stopPromise = scanner.stop().catch(err => {
+        console.warn('Could not stop QR scanner:', err);
+      });
+      return stopPromise;
+    }
+
+    if (!cameraSupported) return undefined;
+
+    import('html5-qrcode').then(({ Html5Qrcode }) => {
+      if (!mounted) return;
+      try {
+        const scannerElement = document.getElementById('arogyanav-qr-reader');
+        if (!scannerElement) return;
+
+        scanner = new Html5Qrcode('arogyanav-qr-reader');
+        scannerRef.current = scanner;
+
+        const qrboxFunction = (viewfinderWidth, viewfinderHeight) => {
+          const minEdge = Math.min(viewfinderWidth, viewfinderHeight);
+          const boxSize = Math.min(Math.floor(minEdge * 0.7), minEdge);
+          return { width: boxSize, height: boxSize };
+        };
+
+        scanner.start(
+          { facingMode: 'environment' },
+          { fps: 10, qrbox: qrboxFunction },
+          decodedText => {
+            if (!scannedRef.current) handleScan(decodedText);
+          },
+          () => {}
+        ).then(() => {
+          if (mounted) {
+            setScanning(true);
+          } else {
+            return stopScanner();
+          }
+        }).catch(err => {
+          console.warn('Camera unavailable:', err?.message || err);
+          if (mounted) {
+            setCameraError('Camera access denied or unavailable. Use Demo mode or Google Lens testing below.');
+          }
+        });
+      } catch (err) {
+        console.warn('Scanner init error:', err?.message || err);
+        if (mounted) {
+          setCameraError('Could not initialise the scanner. Use Demo mode below.');
+        }
+      }
+    }).catch(err => {
+      console.warn('Module load error:', err);
+      if (mounted) {
+        setCameraError('Scanner module failed to load. Use Demo mode below.');
+      }
+    });
+
+    return () => {
+      mounted = false;
+      if (scanTimeoutRef.current) clearTimeout(scanTimeoutRef.current);
+      if (scannerRef.current) {
+        const activeScanner = scannerRef.current;
+        scannerRef.current = null;
+        if (scanner === activeScanner) stopScanner();
+      }
+    };
+  }, [cameraSupported, handleScan]);
 
   function handleDemoScan() {
     if (scannedRef.current) return;
     handleScan('LOC-A1');
   }
 
-  const showPlaceholder = !!cameraError;
+  const showPlaceholder = !!cameraError || !cameraSupported;
 
   return (
     <div className="view">
@@ -177,7 +182,7 @@ export default function QrScannerView({ onLocationScanned }) {
               Camera Unavailable
             </p>
             <p style={{ color: 'rgba(255,255,255,0.5)', fontSize: '0.82rem', lineHeight: 1.5 }}>
-              Use the Demo button or test Google Lens scanning below
+              {cameraError || fallbackMessage}
             </p>
           </div>
         )}
@@ -213,7 +218,7 @@ export default function QrScannerView({ onLocationScanned }) {
           <span>Scan any wall QR tag in the hospital corridors, lifts, or entrance to detect your position.</span>
         </div>
 
-        <div style={{ display: 'flex', gap: 8 }}>
+        <div className="scan-demo-actions" style={{ display: 'flex', gap: 8 }}>
           <button
             className="btn btn-primary pulse"
             onClick={handleDemoScan}
