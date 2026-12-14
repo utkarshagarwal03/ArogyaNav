@@ -1,3 +1,5 @@
+import { H2_LOCATIONS } from './hospitalData.js';
+
 // ─── ArogyaNav Map Graph Store ──────────────────────────────────────────────
 // Stores the hospital navigation graph (nodes + edges) in localStorage.
 // The Super Admin map editor writes here; Dijkstra reads from here.
@@ -43,6 +45,29 @@ export const DEPT_NODE_MAP = {
   'DEPT-023': 'LOC-BASE-1',// Parking
   'DEPT-024': 'LOC-A3',   // Billing
   'DEPT-025': 'LOC-A2',   // Wheelchair Desk
+};
+
+export const H2_DEPT_NODE_MAP = {
+  'H2-DEPT-001': 'H2-LOC-A2',
+  'H2-DEPT-002': 'H2-LOC-C1',
+  'H2-DEPT-003': 'H2-LOC-B1',
+  'H2-DEPT-004': 'H2-LOC-B2',
+  'H2-DEPT-005': 'H2-LOC-C2',
+  'H2-DEPT-006': 'H2-LOC-C3',
+  'H2-DEPT-007': 'H2-LOC-A3',
+  'H2-DEPT-008': 'H2-LOC-D1',
+  'H2-DEPT-009': 'H2-LOC-C4',
+  'H2-DEPT-010': 'H2-LOC-E1',
+  'H2-DEPT-011': 'H2-LOC-E2',
+  'H2-DEPT-012': 'H2-LOC-D2',
+  'H2-DEPT-013': 'H2-LOC-D3',
+  'H2-DEPT-014': 'H2-LOC-E3',
+  'H2-DEPT-015': 'H2-LOC-F1',
+  'H2-DEPT-016': 'H2-LOC-B3',
+  'H2-DEPT-017': 'H2-LOC-A4',
+  'H2-DEPT-018': 'H2-DEPT-018',
+  'H2-DEPT-019': 'H2-DEPT-019',
+  'H2-DEPT-020': 'H2-LOC-F2',
 };
 
 // ─── Floor Config ─────────────────────────────────────────────────────────────
@@ -213,6 +238,89 @@ function buildDefaultGraph() {
   };
 }
 
+function addHospital2DepartmentNodes(graph) {
+  const departmentNodes = [
+    { id: 'H2-DEPT-018', name: 'Physiotherapy & Rehab', x: 650, y: 360, connectTo: 'H2-LOC-C3' },
+    { id: 'H2-DEPT-019', name: 'Dermatology & Skin Clinic', x: 690, y: 250, connectTo: 'H2-LOC-C4' },
+  ];
+  const floor = graph.floors['1F'];
+  if (!floor) return;
+
+  departmentNodes.forEach(({ id, name, x, y, connectTo }) => {
+    if (!floor.nodes[id]) {
+      floor.nodes[id] = { id, name, type: 'department', x, y, qrCode: '' };
+    }
+    if (floor.nodes[connectTo] && !floor.edges.some(edge =>
+      (edge.from === id && edge.to === connectTo) ||
+      (edge.from === connectTo && edge.to === id)
+    )) {
+      floor.edges.push({
+        id: `e-${id}`,
+        from: id,
+        to: connectTo,
+        distance: 25,
+        accessible: true,
+      });
+    }
+  });
+}
+
+function normalizeHospital2Graph(graph) {
+  const locationsById = H2_LOCATIONS;
+  const movedNodes = [];
+
+  Object.entries(graph.floors || {}).forEach(([floorKey, floor]) => {
+    Object.entries(floor.nodes || {}).forEach(([nodeId, node]) => {
+      const location = locationsById[node.qrCode] || locationsById[nodeId];
+      if (nodeId.startsWith('H2-LOC-') && !locationsById[nodeId]) {
+        delete floor.nodes[nodeId];
+        return;
+      }
+      if (!location) return;
+
+      const destinationFloor = floorKeyFromLabel(location.floor);
+      node.name = location.name;
+      node.qrCode = location.id;
+      if (destinationFloor !== floorKey) {
+        delete floor.nodes[nodeId];
+        movedNodes.push({ floorKey: destinationFloor, node: { ...node, id: nodeId } });
+      }
+    });
+  });
+
+  movedNodes.forEach(({ floorKey, node }) => {
+    const floor = graph.floors[floorKey];
+    if (floor) floor.nodes[node.id] = node;
+  });
+
+  Object.values(graph.floors || {}).forEach(floor => {
+    floor.edges = (floor.edges || []).filter(edge =>
+      floor.nodes[edge.from] && floor.nodes[edge.to]
+    );
+  });
+
+  const basement = graph.floors.B1;
+  if (basement?.nodes['H2-ELEV-B1']) {
+    ['H2-LOC-F1', 'H2-LOC-F2'].forEach((nodeId, index) => {
+      if (basement.nodes[nodeId] && !basement.edges.some(edge =>
+        (edge.from === 'H2-ELEV-B1' && edge.to === nodeId) ||
+        (edge.to === 'H2-ELEV-B1' && edge.from === nodeId)
+      )) {
+        basement.edges.push({
+          id: `e-h2-basement-${index + 1}`,
+          from: 'H2-ELEV-B1',
+          to: nodeId,
+          distance: 40 + index * 10,
+          accessible: true,
+        });
+      }
+    });
+  }
+
+  addHospital2DepartmentNodes(graph);
+  return graph;
+}
+
 // ─── LocalStorage persistence ─────────────────────────────────────────────────
 export function loadGraph(hid = 'H1') {
   const key = STORAGE_KEY + '_' + hid;
@@ -220,7 +328,9 @@ export function loadGraph(hid = 'H1') {
     const raw = localStorage.getItem(key);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (parsed.version === 2) return parsed;
+      if (parsed.version === 2) {
+        return hid === 'H2' ? normalizeHospital2Graph(parsed) : parsed;
+      }
     }
   } catch (e) {
     console.warn('ArogyaNav: Could not load map graph from localStorage', e);
@@ -247,7 +357,7 @@ export function loadGraph(hid = 'H1') {
       e.fromNode = e.fromNode.startsWith('LOC') || e.fromNode.startsWith('ELEV') || e.fromNode.startsWith('STAIRS') ? `H2-${e.fromNode}` : e.fromNode;
       e.toNode = e.toNode.startsWith('LOC') || e.toNode.startsWith('ELEV') || e.toNode.startsWith('STAIRS') ? `H2-${e.toNode}` : e.toNode;
     });
-    return h2Graph;
+    return normalizeHospital2Graph(h2Graph);
   }
   
   const empty = buildDefaultGraph();
@@ -269,9 +379,68 @@ export function saveGraph(hid, graph) {
   }
 }
 
-export function resetGraph() {
-  localStorage.removeItem(STORAGE_KEY);
-  return buildDefaultGraph();
+export function resetGraph(hid = 'H1') {
+  localStorage.removeItem(`${STORAGE_KEY}_${hid}`);
+  const graph = hid === 'H1'
+    ? buildDefaultGraph()
+    : hid === 'H2'
+      ? loadGraph('H2')
+      : createEmptyGraph();
+  saveGraph(hid, graph);
+  return graph;
+}
+
+function createEmptyGraph() {
+  const empty = buildDefaultGraph();
+  Object.keys(empty.floors).forEach(floorKey => {
+    empty.floors[floorKey].nodes = {};
+    empty.floors[floorKey].edges = [];
+    empty.floors[floorKey].imageDataUrl = null;
+  });
+  empty.crossFloorEdges = [];
+  return empty;
+}
+
+function findNodeFloor(graph, nodeId) {
+  return Object.entries(graph.floors || {}).find(([, floor]) => floor.nodes?.[nodeId])?.[0] || null;
+}
+
+export function getDepartmentNodeId(hospitalId, department, graph = loadGraph(hospitalId)) {
+  if (!department) return null;
+  for (const floor of Object.values(graph.floors || {})) {
+    const linkedNode = Object.values(floor.nodes || {}).find(
+      node => node.departmentId === department.id
+    );
+    if (linkedNode) return linkedNode.id;
+  }
+
+  const explicitMap = hospitalId === 'H2' ? H2_DEPT_NODE_MAP : DEPT_NODE_MAP;
+  const mappedId = explicitMap[department.id];
+  if (mappedId && findNodeFloor(graph, mappedId)) return mappedId;
+  if (findNodeFloor(graph, department.id)) return department.id;
+
+  const targetNames = [department.name, department.shortName]
+    .filter(Boolean)
+    .map(name => name.trim().toLowerCase());
+  for (const floor of Object.values(graph.floors || {})) {
+    const match = Object.values(floor.nodes || {}).find(node =>
+      targetNames.includes(node.name?.trim().toLowerCase())
+    );
+    if (match) return match.id;
+  }
+  return null;
+}
+
+export function getLocationNodeId(hospitalId, location, graph = loadGraph(hospitalId)) {
+  if (!location) return null;
+  if (location.nodeId && findNodeFloor(graph, location.nodeId)) return location.nodeId;
+  if (findNodeFloor(graph, location.id)) return location.id;
+
+  for (const floor of Object.values(graph.floors || {})) {
+    const match = Object.values(floor.nodes || {}).find(node => node.qrCode === location.id);
+    if (match) return match.id;
+  }
+  return null;
 }
 
 // ─── Extract departments / destinations from map graph nodes ──────────────────
@@ -420,12 +589,12 @@ export function generateRouteFromGraph(hospitalId = 'H1', fromLocation, toDept) 
   const graph = loadGraph(hospitalId);
 
   const startFloor  = floorKeyFromLabel(fromLocation.floor);
-  const startNodeId = fromLocation.id; // e.g. "LOC-A2"
-
-  const endNodeId = DEPT_NODE_MAP[toDept.id] || toDept.id;
+  const startNodeId = getLocationNodeId(hospitalId, fromLocation, graph);
+  const endNodeId = getDepartmentNodeId(hospitalId, toDept, graph);
   if (!endNodeId) return null;
+  if (!startNodeId) return null;
 
-  const endFloor = floorKeyFromLabel(toDept.floor);
+  const endFloor = findNodeFloor(graph, endNodeId) || floorKeyFromLabel(toDept.floor);
 
   const result = dijkstra(graph, startFloor, startNodeId, endFloor, endNodeId);
   if (!result) return null;
@@ -457,7 +626,7 @@ export function generateRouteFromGraph(hospitalId = 'H1', fromLocation, toDept) 
     
     // Check if floor changed
     if (prevFloor !== currFloor) {
-      const isElevator = currNodeId.startsWith('ELEV') || prevNodeId.startsWith('ELEV');
+      const isElevator = currNodeId.includes('ELEV') || prevNodeId.includes('ELEV');
       const modeLabel  = isElevator ? 'elevator' : 'staircase';
       steps.push({
         instruction: `Take ${modeLabel} to ${FLOOR_LABELS[currFloor] || currFloor}`,

@@ -6,40 +6,11 @@ import NavigationView   from './components/NavigationView';
 import AiChatbot        from './components/AiChatbot';
 import AdminView        from './components/AdminView';
 import {
-  HOSPITAL_LOCATIONS, DEPARTMENTS, HOSPITAL_INFO,
   INITIAL_DOCTORS, injectGraphStore,
-  HOSPITAL2_INFO, H2_INITIAL_DOCTORS, H2_LOCATIONS, H2_DEPARTMENTS, HOSPITALS, ADMIN_ROLES,
-  saveCustomHospitals, getEffectiveDepartments,
+  H2_INITIAL_DOCTORS, HOSPITALS, ADMIN_ROLES,
+  saveCustomHospitals, saveBuiltinDepartments, getEffectiveDepartments,
 } from './data/hospitalData';
 import * as mapGraphStore from './data/mapGraphStore';
-
-// Build a synthetic departments list from a custom hospital's map graph nodes.
-// Nodes typed 'department' become selectable destinations; all others (checkpoint,
-// entrance, elevator, stairs) are included too so nothing is hidden.
-function buildDeptsFromGraph(hid) {
-  const graph = mapGraphStore.loadGraph(hid);
-  const depts = [];
-  Object.values(graph.floors || {}).forEach(floor => {
-    Object.values(floor.nodes || {}).forEach(node => {
-      // Skip pure routing nodes with no name
-      if (!node.name || node.type === 'junction') return;
-      depts.push({
-        id:          node.id,
-        name:        node.name,
-        shortName:   node.name,
-        floor:       floor.label || 'Ground Floor',
-        wing:        '',
-        icon:        node.type === 'department' ? '🏥'
-                   : node.type === 'elevator'   ? '🛗'
-                   : node.type === 'stairs'     ? '🪜'
-                   : node.type === 'entrance'   ? '🚪' : '📍',
-        color:       '#e6f0ff',
-        description: `${floor.label || 'Ground Floor'} · ${node.type}`,
-      });
-    });
-  });
-  return depts;
-}
 import { QrCode, MapPin, Navigation, Check, ExternalLink, ShieldAlert } from 'lucide-react';
 
 // Inject Dijkstra graph store into hospitalData so generateRoute uses it
@@ -92,6 +63,16 @@ function getAllDepartments() {
   return depts;
 }
 
+function getHospitalIdForLocation(location) {
+  if (!location) return null;
+  if (location.hospitalId && HOSPITALS[location.hospitalId]) return location.hospitalId;
+  const registeredHospitalId = Object.keys(HOSPITALS).find(
+    hospitalId => HOSPITALS[hospitalId]?.locations?.[location.id]
+  );
+  if (registeredHospitalId) return registeredHospitalId;
+  return location.id?.startsWith('H2-') ? 'H2' : null;
+}
+
 function getInitialState() {
   const isAdmin = window.location.pathname.startsWith('/admin');
   try {
@@ -113,7 +94,10 @@ function getInitialState() {
   return { screen: 'scan', location: null, destination: null, isAdmin };
 }
 
-import { pullAllFromCloud, pullDoctorStatusFromCloud, pushDoctorStatusToCloud, pushHospitalsToCloud } from './data/firebaseSync';
+import {
+  pullAllFromCloud, pullDoctorStatusFromCloud, pushDoctorStatusToCloud,
+  pushHospitalsToCloud, subscribeDoctorStatus,
+} from './data/firebaseSync';
 
 export default function App() {
   const [initialState]                 = useState(getInitialState);
@@ -135,38 +119,42 @@ export default function App() {
   const [pinInput, setPinInput]           = useState('');
   const [pinError, setPinError]           = useState(false);
   const [isCloudSyncing, setIsCloudSyncing] = useState(true);
+  const hospitalIdsForStatus = Object.keys(HOSPITALS).sort().join('|');
 
   useEffect(() => {
-    pullAllFromCloud().then(synced => {
-      // Pull H1 and H2 doctors
-      Promise.all([
+    let cancelled = false;
+    async function loadHospitalData() {
+      const synced = await pullAllFromCloud();
+      const [h1Docs, h2Docs] = await Promise.all([
         pullDoctorStatusFromCloud('H1'),
         pullDoctorStatusFromCloud('H2'),
-      ]).then(([h1Docs, h2Docs]) => {
-        if (h1Docs) setDoctors(h1Docs);
-        if (h2Docs) setH2Doctors(h2Docs);
-      });
+      ]);
+      if (cancelled) return;
+      if (h1Docs) setDoctors(h1Docs);
+      if (h2Docs) setH2Doctors(h2Docs);
 
-      // Pull doctors for every custom hospital (anything beyond H1/H2)
       const customHids = Object.keys(HOSPITALS).filter(hid => hid !== 'H1' && hid !== 'H2');
-      if (customHids.length > 0) {
-        Promise.all(customHids.map(hid => pullDoctorStatusFromCloud(hid).then(docs => ({ hid, docs }))))
-          .then(results => {
-            const map = {};
-            results.forEach(({ hid, docs }) => {
-              const list = (docs && docs.length > 0) ? docs : (HOSPITALS[hid]?.doctors || []);
-              // Deduplicate on startup by id or name+dept
-              const seen = new Set();
-              map[hid] = list.filter(d => {
-                const k = d.id || `${d.name?.toLowerCase().trim()}_${d.deptId}`;
-                if (seen.has(k)) return false;
-                seen.add(k);
-                return true;
-              });
-              if (HOSPITALS[hid]) HOSPITALS[hid].doctors = map[hid];
-            });
-            if (Object.keys(map).length > 0) setCustomDoctors(prev => ({ ...prev, ...map }));
+      const results = await Promise.all(
+        customHids.map(async hid => ({
+          hid,
+          docs: await pullDoctorStatusFromCloud(hid),
+        }))
+      );
+      if (cancelled) return;
+      if (results.length > 0) {
+        const map = {};
+        results.forEach(({ hid, docs }) => {
+          const list = docs ?? HOSPITALS[hid]?.doctors ?? [];
+          const seen = new Set();
+          map[hid] = list.filter(d => {
+            const key = d.id || `${d.name?.toLowerCase().trim()}_${d.deptId}`;
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
           });
+          if (HOSPITALS[hid]) HOSPITALS[hid].doctors = map[hid];
+        });
+        setCustomDoctors(prev => ({ ...prev, ...map }));
       }
 
       if (synced) {
@@ -176,8 +164,28 @@ export default function App() {
         setDestination(state.destination);
       }
       setIsCloudSyncing(false);
+    }
+
+    loadHospitalData().catch(error => {
+      console.error('Could not load hospital data:', error);
+      if (!cancelled) setIsCloudSyncing(false);
     });
+
+    return () => { cancelled = true; };
   }, []);
+
+  useEffect(() => {
+    if (isCloudSyncing) return undefined;
+    const hospitalIds = hospitalIdsForStatus ? hospitalIdsForStatus.split('|') : [];
+    const unsubscribe = hospitalIds.map(hospitalId =>
+      subscribeDoctorStatus(hospitalId, updatedDoctors => {
+        if (hospitalId === 'H1') setDoctors(updatedDoctors);
+        else if (hospitalId === 'H2') setH2Doctors(updatedDoctors);
+        else setCustomDoctors(prev => ({ ...prev, [hospitalId]: updatedDoctors }));
+      })
+    );
+    return () => unsubscribe.forEach(stopListening => stopListening());
+  }, [hospitalIdsForStatus, isCloudSyncing]);
 
   if (isCloudSyncing) {
     return (
@@ -187,6 +195,8 @@ export default function App() {
       </div>
     );
   }
+
+  const locationHospitalId = getHospitalIdForLocation(currentLocation);
 
   function handlePinSubmit(e) {
     e.preventDefault();
@@ -205,7 +215,7 @@ export default function App() {
   function handleLocationScanned(loc)    { setLocation(loc); setScreen('select'); }
   function handleDestinationSelected(d)  { setDestination(d); setScreen('navigate'); }
   function handleAiDestinationSelect(d)  {
-    if (!currentLocation) setLocation(HOSPITAL_LOCATIONS['LOC-A1']);
+    if (!currentLocation) return;
     setDestination(d);
     setScreen('navigate');
   }
@@ -331,7 +341,11 @@ export default function App() {
         HOSPITALS[hospitalId].departments = [];
       }
       HOSPITALS[hospitalId].departments = [...HOSPITALS[hospitalId].departments, newDept];
-      saveCustomHospitals();
+      if (hospitalId === 'H1' || hospitalId === 'H2') {
+        saveBuiltinDepartments();
+      } else {
+        saveCustomHospitals();
+      }
       pushHospitalsToCloud();
       refreshData();
     }
@@ -346,7 +360,7 @@ export default function App() {
   }
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell${screen === 'admin' || (initialState.isAdmin && showPinModal) ? ' admin-shell' : ''}`}>
       {/* Header */}
       <header className="app-header" role="banner">
         <div className="header-inner" style={{ justifyContent: 'space-between' }}>
@@ -367,9 +381,8 @@ export default function App() {
           let activeHospitalInfo = null;
           if (adminHospitalId) {
             activeHospitalInfo = HOSPITALS[adminHospitalId]?.info;
-          } else if (currentLocation) {
-            const hid = Object.keys(HOSPITALS).find(id => HOSPITALS[id]?.locations?.[currentLocation.id]);
-            if (hid) activeHospitalInfo = HOSPITALS[hid].info;
+          } else if (locationHospitalId) {
+            activeHospitalInfo = HOSPITALS[locationHospitalId]?.info;
           }
 
           if (activeHospitalInfo) {
@@ -418,19 +431,16 @@ export default function App() {
 
       <StepBar currentStep={screen} />
 
-      <main id="main-content" style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      <main id="main-content" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflowY: 'auto', overflowX: 'hidden' }}>
         {screen === 'scan'     && !showPinModal && <QrScannerView onLocationScanned={handleLocationScanned} />}
         {screen === 'scan'     && showPinModal  && <div style={{ flex: 1, background: '#f8fafc' }} />}
         {screen === 'select'   && (() => {
           // Determine which hospital this location belongs to.
           // First try the HOSPITALS registry (populated from Firestore + rehydration).
           // Fallback: scan every custom hospital's saved map graph for the node id.
-          let activeHid = 'H1';
+          let activeHid = locationHospitalId || 'H1';
           if (currentLocation) {
-            const foundHid = Object.keys(HOSPITALS).find(id => HOSPITALS[id]?.locations?.[currentLocation.id]);
-            if (foundHid) {
-              activeHid = foundHid;
-            } else {
+            if (!locationHospitalId) {
               // Fallback: check map graphs for custom hospitals
               const customHid = Object.keys(HOSPITALS)
                 .filter(id => id !== 'H1' && id !== 'H2')
@@ -461,12 +471,9 @@ export default function App() {
           );
         })()}
         {screen === 'navigate' && (() => {
-          let activeHid = 'H1';
+          let activeHid = locationHospitalId || 'H1';
           if (currentLocation) {
-            const foundHid = Object.keys(HOSPITALS).find(id => HOSPITALS[id]?.locations?.[currentLocation.id]);
-            if (foundHid) {
-              activeHid = foundHid;
-            } else {
+            if (!locationHospitalId) {
               const customHid = Object.keys(HOSPITALS)
                 .filter(id => id !== 'H1' && id !== 'H2')
                 .find(id => {
@@ -480,7 +487,15 @@ export default function App() {
               if (customHid) activeHid = customHid;
             }
           }
-          return <NavigationView hospitalId={activeHid} currentLocation={currentLocation} destination={destination} onScanAgain={handleScanAgain} />;
+          return (
+            <NavigationView
+              hospitalId={activeHid}
+              currentLocation={currentLocation}
+              destination={destination}
+              departments={getEffectiveDepartments(activeHid)}
+              onScanAgain={handleScanAgain}
+            />
+          );
         })()}
         {screen === 'admin'    && (
           <AdminView
@@ -493,10 +508,12 @@ export default function App() {
             onAddDoctor={handleAddDoctor}
             onDeleteDoctor={handleDeleteDoctor}
             onAddDepartment={handleAddDepartment}
-            onBackToApp={() => { 
-              setAdminRole(null); 
-              setAdminHospitalId(null); 
-              setScreen('scan'); 
+            onBackToApp={() => {
+              setAdminRole(null);
+              setAdminHospitalId(null);
+              setLocation(null);
+              setDestination(null);
+              setScreen('scan');
               if (window.location.pathname.startsWith('/admin') && window.history.pushState) {
                 const clean = window.location.protocol + '//' + window.location.host + '/';
                 window.history.pushState({ path: clean }, '', clean);
@@ -506,7 +523,15 @@ export default function App() {
         )}
       </main>
 
-      <AiChatbot currentLocation={currentLocation} onSelectDestination={handleAiDestinationSelect} doctors={[...doctors, ...h2Doctors, ...Object.values(customDoctors).flat()]} />
+      {locationHospitalId && (
+        <AiChatbot
+          key={locationHospitalId}
+          currentLocation={currentLocation}
+          hospitalId={locationHospitalId}
+          onSelectDestination={handleAiDestinationSelect}
+          doctors={[...doctors, ...h2Doctors, ...Object.values(customDoctors).flat()]}
+        />
+      )}
 
       {/* Admin Login Modal */}
       {showPinModal && (
@@ -532,6 +557,9 @@ export default function App() {
               <h3 style={{ margin: 0, fontSize: '1.2rem', fontWeight: 800, color: '#0f172a' }}>Admin Login</h3>
               <p style={{ margin: '4px 0 0', fontSize: '0.82rem', color: '#64748b' }}>
                 Select your role and enter the PIN
+              </p>
+              <p className="demo-auth-notice">
+                Demo-only access control. This PIN does not secure production data.
               </p>
             </div>
 

@@ -1,7 +1,9 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { Stage, Layer, Circle, Line, Text, Group, Image as KonvaImage, Rect } from 'react-konva';
-import { loadGraph, FLOOR_KEYS, NODE_TYPES, floorKeyFromLabel, dijkstra, DEPT_NODE_MAP } from '../data/mapGraphStore';
-import { DEPARTMENTS } from '../data/hospitalData';
+import {
+  loadGraph, FLOOR_KEYS, NODE_TYPES, floorKeyFromLabel, dijkstra,
+  getDepartmentNodeId, getLocationNodeId,
+} from '../data/mapGraphStore';
 import { Layers, ChevronRight, Sparkles } from 'lucide-react';
 
 const SHORT_FLOOR = { GF: 'Ground', '1F': '1st', '2F': '2nd', '3F': '3rd', '4F': '4th', B1: 'Basement' };
@@ -13,16 +15,31 @@ function truncate(s, n = 16) {
 }
 function midpoint(x1, y1, x2, y2) { return { x: (x1 + x2) / 2, y: (y1 + y2) / 2 }; }
 
-export default function BuildingMap({ hospitalId = 'H1', currentLocation, destination, onSelectRoom }) {
+export default function BuildingMap({
+  hospitalId = 'H1',
+  currentLocation,
+  destination,
+  departments = [],
+  onSelectRoom,
+}) {
   const graph = useMemo(() => loadGraph(hospitalId), [hospitalId]);
   
   const startFloorKey = currentLocation ? floorKeyFromLabel(currentLocation.floor) : 'GF';
-  const endFloorKey   = destination ? floorKeyFromLabel(destination.floor) : null;
-  const startNodeId   = currentLocation?.id;
-  const endNodeId     = destination ? DEPT_NODE_MAP[destination.id] : null;
+  const startNodeId   = getLocationNodeId(hospitalId, currentLocation, graph);
+  const endNodeId     = getDepartmentNodeId(hospitalId, destination, graph);
+  const endFloorKey   = endNodeId
+    ? Object.entries(graph.floors).find(([, floor]) => floor.nodes?.[endNodeId])?.[0] ||
+      floorKeyFromLabel(destination.floor)
+    : null;
 
-  const [activeFloor, setActiveFloor] = useState(startFloorKey);
-  const [bgImage, setBgImage]         = useState(null);
+  const floorRouteKey = `${startFloorKey}|${endFloorKey || ''}`;
+  const [floorSelection, setFloorSelection] = useState(null);
+  const activeFloor = floorSelection?.routeKey === floorRouteKey
+    ? floorSelection.floor
+    : endFloorKey || startFloorKey;
+  const [loadedBackground, setLoadedBackground] = useState(null);
+  const imageUrl = graph.floors[activeFloor]?.imageDataUrl;
+  const bgImage = loadedBackground?.url === imageUrl ? loadedBackground.image : null;
   const containerRef = useRef(null);
   const [scale, setScale] = useState(1);
 
@@ -45,26 +62,14 @@ export default function BuildingMap({ hospitalId = 'H1', currentLocation, destin
     return dijkstra(graph, startFloorKey, startNodeId, endFloorKey, endNodeId);
   }, [graph, startFloorKey, startNodeId, endFloorKey, endNodeId]);
 
-  // Set active floor if it changes externally
-  useEffect(() => {
-    if (endFloorKey && endFloorKey !== activeFloor) {
-      setActiveFloor(endFloorKey);
-    } else if (startFloorKey && !endFloorKey) {
-      setActiveFloor(startFloorKey);
-    }
-  }, [startFloorKey, endFloorKey]);
-
   // Load background image
   useEffect(() => {
-    const url = graph.floors[activeFloor]?.imageDataUrl;
-    if (url) {
-      const img = new window.Image();
-      img.src = url;
-      img.onload = () => setBgImage(img);
-    } else {
-      setBgImage(null);
-    }
-  }, [activeFloor, graph.floors[activeFloor]?.imageDataUrl]);
+    if (!imageUrl) return undefined;
+    const img = new window.Image();
+    img.onload = () => setLoadedBackground({ url: imageUrl, image: img });
+    img.src = imageUrl;
+    return () => { img.onload = null; };
+  }, [imageUrl]);
 
   const floorData = graph.floors[activeFloor] || { nodes: {}, edges: [] };
   const nodes = floorData.nodes || {};
@@ -92,11 +97,12 @@ export default function BuildingMap({ hospitalId = 'H1', currentLocation, destin
   // Reverse map node -> dept
   const nodeToDept = useMemo(() => {
     const map = {};
-    for (const [deptId, nodeId] of Object.entries(DEPT_NODE_MAP)) {
-      map[nodeId] = DEPARTMENTS.find(d => d.id === deptId);
-    }
+    departments.forEach(dept => {
+      const nodeId = getDepartmentNodeId(hospitalId, dept, graph);
+      if (nodeId) map[nodeId] = dept;
+    });
     return map;
-  }, []);
+  }, [departments, graph, hospitalId]);
 
   function handleNodeClick(nodeId) {
     if (onSelectRoom) {
@@ -117,7 +123,7 @@ export default function BuildingMap({ hospitalId = 'H1', currentLocation, destin
           <div>
             <h3 style={{ margin: 0, fontSize: '0.98rem', fontWeight: 800, color: '#0f172a' }}>Live Hospital Map</h3>
             <p style={{ margin: 0, fontSize: '0.72rem', color: 'var(--color-text-muted)', fontWeight: 500 }}>
-              Generated from Map Editor
+              Prototype map · distances are illustrative
             </p>
           </div>
         </div>
@@ -128,7 +134,7 @@ export default function BuildingMap({ hospitalId = 'H1', currentLocation, destin
             const hasStart = startFloorKey === fk && startNodeId;
             const hasDest  = endFloorKey === fk && endNodeId;
             return (
-              <button key={fk} onClick={() => setActiveFloor(fk)}
+              <button key={fk} onClick={() => setFloorSelection({ routeKey: floorRouteKey, floor: fk })}
                 style={{
                   padding: '6px 12px', borderRadius: 8, fontSize: '0.75rem', fontWeight: 700, border: 'none', cursor: 'pointer',
                   background: isActive ? '#0077B6' : 'transparent', color: isActive ? '#fff' : '#475569',
@@ -149,7 +155,10 @@ export default function BuildingMap({ hospitalId = 'H1', currentLocation, destin
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
             <Sparkles size={14} color="#2563eb" /> Route spans across floors!
           </div>
-          <button onClick={() => setActiveFloor(activeFloor === startFloorKey ? endFloorKey : startFloorKey)}
+          <button onClick={() => setFloorSelection({
+            routeKey: floorRouteKey,
+            floor: activeFloor === startFloorKey ? endFloorKey : startFloorKey,
+          })}
             style={{ background: '#2563eb', color: '#fff', border: 'none', borderRadius: 6, padding: '4px 10px', fontSize: '0.7rem', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4 }}>
             View {activeFloor === startFloorKey ? SHORT_FLOOR[endFloorKey] : SHORT_FLOOR[startFloorKey]} <ChevronRight size={12} />
           </button>

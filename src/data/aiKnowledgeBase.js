@@ -1,7 +1,7 @@
 import {
-  DEPARTMENTS, H2_DEPARTMENTS,
+  DEPARTMENTS, H2_DEPARTMENTS, HOSPITALS,
   HOSPITAL_INFO, HOSPITAL2_INFO,
-} from './hospitalData';
+} from './hospitalData.js';
 
 // ── Symptom → department shortName mapping (hospital-agnostic keywords) ────────
 // We match by shortName so it works for both H1 and H2 departments dynamically.
@@ -107,6 +107,7 @@ const FAQ_H2 = [
 
 // ── Resolve which hospital a location belongs to ──────────────────────────────
 function resolveHospital(currentLocation) {
+  if (currentLocation?.hospitalId) return currentLocation.hospitalId;
   if (currentLocation?.id?.startsWith('H2-')) return 'H2';
   return 'H1';
 }
@@ -117,18 +118,39 @@ export function processAiQuery(userText, allDoctors = [], currentLocation = null
 
   const hospitalId   = resolveHospital(currentLocation);
   const isApollo     = hospitalId === 'H2';
-  const departments  = isApollo ? H2_DEPARTMENTS : DEPARTMENTS;
-  const hospitalInfo = isApollo ? HOSPITAL2_INFO : HOSPITAL_INFO;
-  const faqList      = isApollo ? FAQ_H2 : FAQ_H1;
+  const departments  = hospitalId === 'H1'
+    ? DEPARTMENTS
+    : hospitalId === 'H2'
+      ? H2_DEPARTMENTS
+      : HOSPITALS[hospitalId]?.departments || [];
+  const hospitalInfo = HOSPITALS[hospitalId]?.info ||
+    (isApollo ? HOSPITAL2_INFO : HOSPITAL_INFO);
+  const faqList      = hospitalId === 'H2' ? FAQ_H2 : hospitalId === 'H1' ? FAQ_H1 : [];
 
   // Filter doctors to the active hospital
   const doctors = allDoctors.filter(d => {
-    if (isApollo) return d.id.startsWith('H2-');
-    return !d.id.startsWith('H2-');
+    const doctorHospitalId = d.hospitalId ||
+      (d.id?.startsWith('DOC-') ? 'H1' : d.id?.split('-DOC-')[0] || 'H1');
+    return doctorHospitalId === hospitalId;
   });
 
   const hospitalName = hospitalInfo.name;
   const exampleDoc   = doctors[0]?.name || (isApollo ? 'Dr. Arjun Nair' : 'Dr. Rajesh Sharma');
+
+  const emergencyItem = SYMPTOM_MAP.find(item => item.primary === 'Emergency');
+  const urgentSymptoms = [
+    'heart attack', 'chest pain', 'breathless', 'unconscious', 'choking',
+    'severe pain', 'snake bite', 'poison', 'burn', 'bleeding', 'accident',
+    'stroke', 'faint', 'critical',
+  ];
+  if (emergencyItem && urgentSymptoms.some(keyword => query.includes(keyword))) {
+    const emergencyDept = departments.find(dept => dept.shortName === 'Emergency');
+    return {
+      text: 'These symptoms may need immediate attention. Go to Emergency now or contact local emergency services. Navi AI is not a medical diagnostic service.',
+      targetDepartment: emergencyDept,
+      suggestions: ['Navigate to Emergency', 'Visiting hours'],
+    };
+  }
 
   // 1. Greeting
   if (['hi', 'hello', 'hey', 'start', 'help', 'good morning', 'good afternoon'].includes(query)) {
@@ -182,6 +204,7 @@ export function processAiQuery(userText, allDoctors = [], currentLocation = null
 
   // 3. Symptom / department keyword match
   for (const item of SYMPTOM_MAP) {
+    if (item.primary === 'Emergency') continue;
     if (item.keywords.some(kw => query.includes(kw))) {
       // Find matching dept by shortName within this hospital's departments
       const dept = departments.find(d =>
@@ -231,10 +254,8 @@ export function processAiQuery(userText, allDoctors = [], currentLocation = null
   }
 
   // 6. Fallback to OPD
-  const defaultOpd = departments.find(d => d.shortName === 'OPD') || departments[0];
   return {
-    text: `For general symptoms or feeling unwell, please visit the **OPD (Outpatient Department)** for a doctor consultation at **${hospitalName}**. If experiencing acute distress, head directly to **Emergency & Trauma**.`,
-    targetDepartment: defaultOpd,
-    suggestions: ['Navigate to OPD', 'Emergency Care', 'Pharmacy location', 'Visiting hours'],
+    text: `I can help you find departments and hospital information at **${hospitalName}**. I cannot diagnose symptoms. For severe or urgent symptoms, go to Emergency or contact local emergency services.`,
+    suggestions: ['Show all departments', 'Where is Pharmacy?', 'Visiting hours'],
   };
 }

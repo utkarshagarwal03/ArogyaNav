@@ -1,11 +1,14 @@
 import { useState, useMemo, lazy, Suspense } from 'react';
-import { HOSPITAL_LOCATIONS, HOSPITAL_INFO, HOSPITALS, ADMIN_ROLES, saveCustomHospitals, getEffectiveDepartments } from '../data/hospitalData';
+import {
+  HOSPITAL_LOCATIONS, HOSPITAL_INFO, HOSPITALS, ADMIN_ROLES,
+  saveCustomHospitals, getEffectiveDepartments, generateHospitalId,
+} from '../data/hospitalData';
 import { pushHospitalsToCloud } from '../data/firebaseSync';
 import { loadGraph } from '../data/mapGraphStore';
 import {
   QrCode, Printer, Download, UserCheck, ArrowLeft,
   CheckCircle2, Clock, XCircle, Search, Sparkles, Map, Crown, Building2,
-  Plus, Trash2, X, Stethoscope, PlusCircle, Layers, AlertCircle,
+  Plus, Trash2, X,
 } from 'lucide-react';
 
 // Lazy-load the Konva map editor (only for Super Admin)
@@ -132,6 +135,7 @@ function DoctorPanel({
 
     const newDoc = {
       id: `${hospitalId}-DOC-${Date.now().toString(36).toUpperCase()}`,
+      hospitalId,
       name: docName.trim(),
       spec: docSpec.trim() || 'General Specialist',
       deptId: docDeptId,
@@ -835,8 +839,7 @@ export default function AdminView({
               const pin = prompt(`Enter a 4-digit Admin PIN for ${name}:`);
               if (!pin) return;
               
-              const newCount = Object.keys(HOSPITALS).length + 1;
-              const newId = 'H' + newCount;
+              const newId = generateHospitalId();
               HOSPITALS[newId] = {
                 info: { id: newId, name, campus, mapsLink: '', osmLink: '', helpline: '', productionUrl: baseUrl },
                 locations: {},
